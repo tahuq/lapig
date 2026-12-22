@@ -1,107 +1,66 @@
-# lapig
+# dewom
 
-lapig validates UUIDs and IDs for variant bits and reports problems in a stable, sortable format.
+Terraform plan summary CLI: dewom turns a long plan into a short list ordered by how much damage each change could do.
 
-Variant bits checks for UUIDs and IDs (typescript, single file, no dependencies)
+## The reviewing problem
 
+A plan of 900 lines scrolls past. Somewhere in it a database shows `-/+`, meaning destroy and create again, because one immutable argument changed. Reviewers skim, approve and learn about it from monitoring.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about variant bits
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/lapig/releases) and [wiki](https://github.com/tahuq/lapig/wiki)
-
-## Quick start
+## Usage
 
 ```sh
-npx lapig sample.uuid
+terraform plan -out=tf.plan
+terraform show -json tf.plan | dewom
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--stop", "sample.uuid"]);
+```
+REPLACE  aws_db_instance.main          forced by: availability_zone
+DESTROY  aws_s3_bucket.reports
+UPDATE   aws_security_group.web        ingress now open to 0.0.0.0/0
+UPDATE   12 resources                  tags only
+CREATE   aws_sqs_queue.retry
 ```
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+Replacements and deletions come first and name the argument that forced them. Tag only updates are folded into one row.
 
-## The problem
-
-ULIDs use Crockford base32 and sort lexically by time. That alone justifies a check. Add the fact that some systems store UUIDs with braces or without hyphens.
-
-## Setup
+## Gates
 
 ```sh
-npm install github:tahuq/lapig
+dewom --deny destroy:aws_db_* --deny replace:aws_db_*
 ```
 
-Zero dependencies; requires Node 20 or newer.
+A matching change makes the command exit 3. Teams usually allow an override through a label on the pull request, which keeps the intentional removal possible and the accidental one loud.
 
-## Checks
+## Sensitive values
 
-- The nil UUID (all zeros) often slips through validation.
-- Byte order of UUIDs differs in some Microsoft formats.
-- UUID version 7 is time-ordered, version 4 is random.
-- Uppercase and lowercase hex forms denote the same UUID.
+Plan JSON includes secrets in clear text. dewom prints argument names and, for marked values, only the word `changed`. Still treat the plan file itself as confidential and delete it when the job ends.
 
-## Command-line options
+## Install
 
-| Option | Effect |
-|---|---|
-| `--json` | emit a JSON array of findings |
-| `--from-stdin` | take input on standard input |
-| `--apply` | write fixes to a new file |
-
-## Not supported
-
-No automatic repair of broken identifiers; they are listed instead.
-
-## Common questions
-
-**CI friendly?**
-Yes; exit status plus optional JSON.
-
-**Does it touch the original UUIDs and IDs?**
-Never. Fixes, if requested, go to a new file.
-
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
-
-
-## Reporting issues
-
-Please paste the exact input; most bugs are edge cases.
-
-## Reference
-
-ULIDs use Crockford base32 and sort lexically by time. Some systems store UUIDs with braces or without hyphens. The nil UUID (all zeros) often slips through validation. Byte order of UUIDs differs in some Microsoft formats. UUID version 7 is time-ordered, version 4 is random. Uppercase and lowercase hex forms denote the same UUID.
-
-## Example run
-
-```
-[FIXABLE] lapig identifier=1 ULIDs use Crockford base32 and sort lexically by time
-[WARN] lapig identifier=2 some systems store UUIDs with braces or without hyphens
-[WARN] lapig identifier=3 the nil UUID (all zeros) often slips through validation
-[FIXABLE] lapig identifier=4 byte order of UUIDs differs in some Microsoft formats
-[WARN] lapig identifier=5 UUID version 7 is time-ordered, version 4 is random
-[WARN] lapig identifier=6 uppercase and lowercase hex forms denote the same UUID
-[WARN] lapig identifier=7 ULIDs use Crockford base32 and sort lexically by time
-[OK] lapig identifier=8 some systems store UUIDs with braces or without hyphens
+```sh
+cargo install --path dewom
 ```
 
-## How it is tested
+## Options
 
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
+- `--markdown` for posting as a review comment.
+- `--group-by module` when a repository manages many stacks.
+- `--expand tags` to see the folded rows.
+- `--risk rules.toml` to rank your own resource types higher, for instance a custom DNS module.
+- `--moved` to list addresses that changed without any infrastructure change.
 
-## Principles
+## Return codes
 
-Stable ordering of results. Results on stdout, errors on stderr. Unclear input is flagged rather than interpreted.
+0 nothing destructive, 1 destructive changes present, 3 a deny rule matched, 2 input was not plan JSON.
 
-## Releases
+## Limits
 
-- 0.1.0 published as a GitHub release.
+The summary is only as accurate as the plan. Drift that occurs between planning and applying is not visible, and some providers compute values late, showing `known after apply` where the real consequence is decided. Applying the saved plan file, not a fresh one, keeps what was reviewed and what runs identical. dewom also has no knowledge of what a resource contains, so an empty bucket and a ten year archive look alike.
+
+## A review habit that helps
+
+Post the summary as a comment and ask the author to write one sentence for every line marked `REPLACE` or `DESTROY`, saying why it is expected. Writing that sentence is where most surprises get noticed, long before a reviewer sees it. When the reason is a rename in the code, a `moved` block usually turns the frightening pair into no change at all, and the next summary confirms it.
+
+For repositories with several environments, run it once per plan and label each comment, so a harmless change in staging is not mistaken for the same thing in production.
+
+Old plan files expire in usefulness quickly. If a day has passed or someone else has applied in between, generate a new one and summarise it again before approving.
